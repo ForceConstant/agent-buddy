@@ -82,6 +82,11 @@ export function createSettingsServer(options: SettingsServerOptions): Server {
   const thumbnail = options.thumbnail ?? readCharacterThumbnail;
   const previewPack = options.previewPack ?? (async id => (await readCharacterPack(id)).data);
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  // Extra hosts the page may be reached on (a headless host's LAN/Tailscale names).
+  for (const entry of (process.env.AGENT_COMPANION_SETTINGS_ALLOWED_HOSTS ?? '').split(',')) {
+    const value = entry.trim();
+    if (value) hosts.add(value);
+  }
   const expected = Buffer.from(token);
 
   // Settings scans for Wi-Fi networks each time the device connects over USB. A request to install
@@ -531,13 +536,18 @@ async function savedSettingsToken(): Promise<string | null> {
 
 export async function startSettingsServer(service: SettingsServerOptions['service']): Promise<string | null> {
   const port = Number(process.env.AGENT_COMPANION_SETTINGS_PORT ?? defaultSettingsPort);
+  // The settings page is loopback-only by default. A headless host can bind it to the LAN (the
+  // page still needs the private token from the link below), and advertise a reachable name.
+  const host = process.env.AGENT_COMPANION_SETTINGS_HOST?.trim() || '127.0.0.1';
+  const advertisedHost = process.env.AGENT_COMPANION_SETTINGS_URL_HOST?.trim()
+    || (host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host);
   // Reusing the private token keeps open settings tabs and saved links working across daemon restarts.
   const token = await savedSettingsToken() ?? randomBytes(24).toString('hex');
   const server = createSettingsServer({service, port, token});
   try {
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
-      server.listen(port, '127.0.0.1', () => {
+      server.listen(port, host, () => {
         server.off('error', reject);
         resolve();
       });
@@ -546,12 +556,12 @@ export async function startSettingsServer(service: SettingsServerOptions['servic
     console.error(`[settings] page unavailable: ${error instanceof Error ? error.message : String(error)}`);
     return null;
   }
-  const url = `http://127.0.0.1:${port}/#token=${token}`;
+  const url = `http://${advertisedHost}:${port}/#token=${token}`;
   const path = settingsInfoPath();
   await mkdir(dirname(path), {recursive: true, mode: 0o700});
   await writeFile(`${path}.tmp`, `${JSON.stringify({url, port}, null, 2)}\n`, {mode: 0o600});
   await rename(`${path}.tmp`, path);
   await chmod(path, 0o600);
-  console.log(`[settings] listening http://127.0.0.1:${port}`);
+  console.log(`[settings] listening http://${host}:${port}`);
   return url;
 }

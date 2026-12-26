@@ -13,7 +13,7 @@ static DeviceCommand send(DeviceCommands& parser, const std::string& text) {
 }
 
 int main() {
-  static_assert(kDeviceProtocol == 13);
+  static_assert(kDeviceProtocol == 14);
   DeviceCommands parser;
   for (DeviceCommand command : {DeviceCommand::Idle, DeviceCommand::Surprise, DeviceCommand::Working,
                                 DeviceCommand::Complete, DeviceCommand::Attention}) {
@@ -54,6 +54,15 @@ int main() {
   assert(send(parser, "$\n") == DeviceCommand::SetUsage);
   assert(std::strcmp(parser.payload(), "") == 0);
   assert(send(parser, "$AIC: <1>\n") == DeviceCommand::Invalid);
+  assert(send(parser, "?dXx8aGVsbG8=\n") == DeviceCommand::SetBubble);
+  assert(std::strcmp(parser.payload(), "dXx8aGVsbG8=") == 0);
+  assert(send(parser, "?\n") == DeviceCommand::SetBubble);
+  assert(std::strcmp(parser.payload(), "") == 0);
+  assert(send(parser, "?not@base64\n") == DeviceCommand::Invalid);
+  assert(send(parser, "#1\n") == DeviceCommand::SetNight);
+  assert(std::strcmp(parser.payload(), "1") == 0);
+  assert(send(parser, "#0\n") == DeviceCommand::SetNight);
+  assert(send(parser, "#2\n") == DeviceCommand::Invalid);
   assert(send(parser, "@invalid packet\n") == DeviceCommand::Invalid);
   assert(send(parser, "%copilot?:6F7CFF:" + mask + "\n") == DeviceCommand::Invalid);
   assert(send(parser, "&copilot=W\n") == DeviceCommand::Invalid);
@@ -66,6 +75,6 @@ int main() {
   assert(parser.expire(999) == DeviceCommand::None);
   assert(parser.expire(1000) == DeviceCommand::Invalid);
   assert(send(parser, "!attention\n") == DeviceCommand::Attention);
-  assert(send(parser, "%" + std::string(192, 'a') + "\n") == DeviceCommand::Invalid);
-  std::cout << "PASS: bounded mode, Wi-Fi, badge and usage packets, legacy diagnostics, CRLF, overflow and timeout recovery\n";
+  assert(send(parser, "%" + std::string(512, 'a') + "\n") == DeviceCommand::Invalid);
+  std::cout << "PASS: bounded mode, Wi-Fi, badge, usage, bubble and night packets, legacy diagnostics, CRLF, overflow and timeout recovery\n";
 }

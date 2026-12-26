@@ -62,7 +62,7 @@ import {
 import {
   createServiceRestartPlan, createServiceStopPlan, createUninstallPlan, runUninstall, type UninstallPlan,
 } from './uninstaller.js';
-import type {DaemonStatus, HookEvent, HookPayload, InstallProgress, WifiNetwork} from './protocol.js';
+import type {DaemonStatus, DeviceBubble, HookEvent, HookPayload, InstallProgress, WifiNetwork} from './protocol.js';
 import type {StateCoordinator} from './state-coordinator.js';
 import {builtFirmwareReader, type FirmwareImage} from './firmware-image.js';
 import {isOrientationOffset, type DeviceOrientation} from './orientation-settings.js';
@@ -287,6 +287,7 @@ export class CompanionService extends EventEmitter {
   // Warnings from the last hook install or removal, shown in Settings until the next one.
   readonly #agentWarnings = new Map<AgentId, string>();
   readonly #lastAgentEvents = new Map<AgentId, number>();
+  #bubble: DeviceBubble | null = null;
   readonly #badgeIcons: AgentBadgeIconDefinition[];
   readonly #characterBuilder: Pick<CharacterPackBuilder, 'refresh'>;
   readonly #desktopApp: DesktopApp;
@@ -547,9 +548,19 @@ export class CompanionService extends EventEmitter {
       this.#lastAgentEvents.set(agent, Date.now());
       this.syncBadges();
       this.#usageAfterHook();
+      if (this.#coordinator.state !== 'working' && this.#bubble) this.noteBubble(null);
       this.emit('change');
     }
     return accepted;
+  }
+
+  // The chat line the bubble screen shows while the character works.
+  noteBubble(bubble: DeviceBubble | null): void {
+    if (bubble === null ? this.#bubble === null
+        : this.#bubble?.role === bubble.role && this.#bubble?.text === bubble.text) return;
+    this.#bubble = bubble;
+    this.#transport.setBubble(bubble);
+    this.emit('change');
   }
 
   // Hooks come in bursts; read usage once, shortly after the last one.

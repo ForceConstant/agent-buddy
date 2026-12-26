@@ -5,6 +5,12 @@ import type {DeviceOrientation} from './orientation-settings.js';
 export const characterStates = ['idle', 'surprise', 'working', 'complete', 'attention'] as const;
 export type CharacterState = typeof characterStates[number];
 
+// The latest chat line shown as a bubble while the character works (actuator fork).
+export interface DeviceBubble {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
 export const hookEvents = [
   'sessionStart',
   'userPromptSubmitted',

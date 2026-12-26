@@ -4,7 +4,7 @@ import {
   type DeviceOrientation,
 } from './orientation-settings.js';
 import {assertReleaseBoard, deviceBoard} from './firmware-release.js';
-import {deviceNetwork, type CharacterState, type DeviceNetwork, type InstallProgress} from './protocol.js';
+import {deviceNetwork, type CharacterState, type DeviceBubble, type DeviceNetwork, type InstallProgress} from './protocol.js';
 import {
   activePacket,
   iconPacket,
@@ -13,6 +13,7 @@ import {
   type AgentBadgeIconDefinition,
 } from './agent-badges.js';
 import {shouldSendUsage, usagePacket} from './usage-tracker.js';
+import {bubblePacket, bubbleProtocol, nightPacket, nightProtocol} from './actuator.js';
 import {discoverWifiDevices, loadWifiConfig, type WifiConfig} from './wifi-config.js';
 import {
   characterAppearancePacket, characterAppearanceProtocol, noCharacterAccessory,
@@ -60,6 +61,8 @@ export class WifiTransport {
   #iconSignature = '';
   #activeSignature = '';
   #usageSignature: string | null = null;
+  #bubbleSignature: string | null = null;
+  #nightSignature: string | null = null;
   #scanTimer: NodeJS.Timeout | undefined;
   #scanActive = false;
   #commands = Promise.resolve();
@@ -264,6 +267,8 @@ export class WifiTransport {
         this.#iconSignature = '';
         this.#activeSignature = '';
         this.#usageSignature = null;
+        this.#bubbleSignature = null;
+        this.#nightSignature = null;
       }
       if (this.#enabled && needsSync) await this.#sendState(this.#desired);
       else this.#setConnection(true, endpoint);
@@ -466,7 +471,43 @@ export class WifiTransport {
       });
   }
 
-  async #postBadge(path: '/icon' | '/agents' | '/usage' | '/orientation' | '/appearance',
+  setBubble(bubble: DeviceBubble | null): void {
+    const signature = bubble ? `${bubble.role}:${bubble.text}` : '';
+    if (this.#installing || !this.#enabled || !this.#config || !this.#endpoint
+        || this.#protocol < bubbleProtocol || signature === this.#bubbleSignature) return;
+    this.#commands = this.#commands
+      .then(async () => {
+        if (!this.#config || !this.#endpoint || this.#protocol < bubbleProtocol
+            || signature === this.#bubbleSignature) return;
+        await this.#postBadge('/bubble', bubblePacket(bubble).trimEnd());
+        this.#bubbleSignature = signature;
+        console.log(`[bubble] ${bubble ? bubble.role : 'clear'} via wifi`);
+      })
+      .catch(error => {
+        console.error(`[wifi] ${this.#message(error)}`);
+        this.#setConnection(false, null);
+      });
+  }
+
+  setNight(night: boolean): void {
+    const signature = night ? '1' : '0';
+    if (this.#installing || !this.#enabled || !this.#config || !this.#endpoint
+        || this.#protocol < nightProtocol || signature === this.#nightSignature) return;
+    this.#commands = this.#commands
+      .then(async () => {
+        if (!this.#config || !this.#endpoint || this.#protocol < nightProtocol
+            || signature === this.#nightSignature) return;
+        await this.#postBadge('/night', nightPacket(night).trimEnd());
+        this.#nightSignature = signature;
+        console.log(`[night] ${night ? 'on' : 'off'} via wifi`);
+      })
+      .catch(error => {
+        console.error(`[wifi] ${this.#message(error)}`);
+        this.#setConnection(false, null);
+      });
+  }
+
+  async #postBadge(path: '/icon' | '/agents' | '/usage' | '/orientation' | '/appearance' | '/bubble' | '/night',
                    body: string): Promise<Response> {
     if (!this.#config || !this.#endpoint) throw new Error('The Wi-Fi device is not connected.');
     const response = await fetch(`${this.#endpoint}${path}`, {
@@ -493,6 +534,8 @@ export class WifiTransport {
       this.#iconSignature = '';
       this.#activeSignature = '';
       this.#usageSignature = null;
+      this.#bubbleSignature = null;
+      this.#nightSignature = null;
     }
     if (changed) this.#changed();
   }

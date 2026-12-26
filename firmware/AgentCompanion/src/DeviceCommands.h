@@ -7,9 +7,10 @@ enum class DeviceCommand {
   None, Invalid, Capture, Heap, Info, UploadCharacter, ConfigureWifi, ScanWifi,
   DefineAgentIcon, SetAgentBadges, SetUsage, GetOrientation, ConfigureOrientation,
   SetCharacterAppearance, GetCharacterAppearance,
+  SetBubble, SetNight,
   Idle, Surprise, Working, Complete, Attention
 };
-constexpr unsigned kDeviceProtocol = 13;
+constexpr unsigned kDeviceProtocol = 14;
 
 inline const char* commandName(DeviceCommand command) {
   switch (command) {
@@ -85,6 +86,10 @@ class DeviceCommands {
       allowed = (byte >= '0' && byte <= '9') || byte == '-';
     else if (packet_ == Packet::Appearance)
       allowed = (byte >= '0' && byte <= '9') || byte == ',';
+    else if (packet_ == Packet::Bubble)
+      allowed = alphaNum || byte == '+' || byte == '/' || byte == '=';
+    else if (packet_ == Packet::Night)
+      allowed = byte == '0' || byte == '1';
     if (invalid_ || length_ == sizeof(text_) - 1 || !allowed) invalid_ = true;
     else text_[length_++] = byte;
     return DeviceCommand::None;
@@ -99,7 +104,7 @@ class DeviceCommands {
   const char* payload() const { return text_; }
 
  private:
-  enum class Packet : uint8_t { Mode, Wifi, Icon, Agents, Usage, Orientation, Appearance };
+  enum class Packet : uint8_t { Mode, Wifi, Icon, Agents, Usage, Orientation, Appearance, Bubble, Night };
   // A packet starts with its prefix and ends at '\n'; a mode packet ends with a mode name.
   struct PacketStart {
     char prefix;
@@ -114,6 +119,8 @@ class DeviceCommands {
     {'$', Packet::Usage, DeviceCommand::SetUsage},
     {'^', Packet::Orientation, DeviceCommand::ConfigureOrientation},
     {'~', Packet::Appearance, DeviceCommand::SetCharacterAppearance},
+    {'?', Packet::Bubble, DeviceCommand::SetBubble},
+    {'#', Packet::Night, DeviceCommand::SetNight},
   };
   struct ByteCommand {
     char byte;
@@ -125,7 +132,7 @@ class DeviceCommands {
     {'u', DeviceCommand::UploadCharacter}, {'w', DeviceCommand::ScanWifi},
     {'a', DeviceCommand::GetCharacterAppearance},
   };
-  char text_[192] = {};
+  char text_[512] = {};
   unsigned length_ = 0;
   uint64_t previous_ = 0;
   bool receiving_ = false, invalid_ = false;

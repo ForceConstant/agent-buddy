@@ -11,6 +11,8 @@ import {CompanionService} from './companion-service.js';
 import {startSettingsServer} from './settings-server.js';
 import {isAgentId} from './agents/types.js';
 import {defaultAgentContext, normalizeAgentHook, otherAgentLocations} from './agents/index.js';
+import {openclawBubble} from './agents/openclaw.js';
+import {isNightAt, nightWindowFromEnv} from './night-schedule.js';
 import {loadAgentBadgeIcons} from './agent-badges.js';
 import {desktopBackdrops, desktopSizes, isDesktopBackdrop, isDesktopSize, isDesktopVolume} from './display-settings.js';
 import {isUsageWindow, usageWindows} from './usage-tracker.js';
@@ -46,6 +48,18 @@ export async function runDaemon(options: {onShutdown?: () => Promise<void>} = {}
     },
   });
   service = new CompanionService(transport, coordinator, agentContext, badgeIcons);
+  const nightWindow = nightWindowFromEnv();
+  let night = false;
+  const applyNight = (now: Date) => {
+    const next = nightWindow !== null && isNightAt(now, nightWindow);
+    if (next === night) return;
+    night = next;
+    transport.setNight(next);
+    console.log(`[night] screen ${next ? 'off' : 'on'}`);
+  };
+  applyNight(new Date());
+  const nightTimer = setInterval(() => applyNight(new Date()), 30_000);
+  nightTimer.unref();
   // Picks up characters added or changed since the last run before anyone opens the settings page.
   void service.refreshCharacterPacks();
   await service.refreshWifiPairing();
@@ -83,6 +97,7 @@ export async function runDaemon(options: {onShutdown?: () => Promise<void>} = {}
   settingsUrl = await startSettingsServer(companion);
 
   const shutdown = async () => {
+    clearInterval(nightTimer);
     companion.stopUsage();
     coordinator.close();
     await store.flush(coordinator.snapshot());
@@ -136,6 +151,8 @@ export function handleSocket(socket: Socket, coordinator: StateCoordinator, tran
         const canonical = hookEvents.includes(eventName as never) && !request.nativeEvent
           ? [{event: eventName as typeof hookEvents[number], payload: request.payload ?? {}}]
           : normalizeAgentHook(agent, request.nativeEvent ?? eventName, request.payload ?? {});
+        const bubble = agent === 'openclaw' ? openclawBubble(request.payload ?? {}) : null;
+        if (bubble) service.noteBubble(bubble);
         for (const hook of canonical) service.handleHook(agent, hook.event, hook.payload);
         // A manual `send` only lasts until the next agent event; otherwise the device keeps it for
         // as long as the coordinator stays in one state, which can be hours while agents work.

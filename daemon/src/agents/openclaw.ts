@@ -4,6 +4,36 @@ import {join} from 'node:path';
 import {findExecutable, hasCommand, versionOf} from './commands.js';
 import {canonicalEvent, normalized} from './normalize.js';
 import type {AgentAdapter, AgentContext} from './types.js';
+import type {DeviceBubble, HookPayload} from '../protocol.js';
+
+// Only this agent's sessions drive the companion by default (the OpenClaw avatar fork).
+// Set AGENT_COMPANION_OPENCLAW_AGENT to change it without touching the code.
+const DEFAULT_MAIN_AGENT = 'librarian';
+const RESERVED_SESSION_NAMESPACE = /(^|:)(subagent|cron|acp):/;
+
+function mainAgent(): string {
+  return process.env.AGENT_COMPANION_OPENCLAW_AGENT?.trim() || DEFAULT_MAIN_AGENT;
+}
+
+// Main-agent sessions only: other agents' sessions and internal namespaces (subagents, cron,
+// ACP) stay out of the display. A payload without an agent id still passes, for older hosts.
+function isMainAgentSession(payload: Record<string, unknown>): boolean {
+  const agent = payload.agentId ?? payload.agent_id;
+  if (typeof agent === 'string' && agent && agent !== mainAgent()) return false;
+  const sessionKey = payload.sessionKey ?? payload.session_key;
+  if (typeof sessionKey === 'string' && RESERVED_SESSION_NAMESPACE.test(sessionKey)) return false;
+  return true;
+}
+
+// The latest chat line an OpenClaw hook carries (the plugin adds `bubble` for the avatar fork).
+// Only the main agent's sessions are shown.
+export function openclawBubble(payload: HookPayload): DeviceBubble | null {
+  const candidate = payload.bubble as {role?: unknown; text?: unknown} | undefined;
+  if (!candidate || typeof candidate.text !== 'string' || !isMainAgentSession(payload)) return null;
+  const text = candidate.text.replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (!text) return null;
+  return {role: candidate.role === 'assistant' ? 'assistant' : 'user', text};
+}
 
 export const openclawAdapter: AgentAdapter = {
   id: 'openclaw',
@@ -59,6 +89,7 @@ export const openclawAdapter: AgentAdapter = {
   normalize(nativeEvent, payload, receiptTime) {
     const trigger = payload.trigger ?? payload.ctxTrigger;
     if (trigger === 'heartbeat' || trigger === 'cron') return [];
+    if (!isMainAgentSession(payload)) return [];
     if (nativeEvent === 'agent_end' && payload.success === false)
       return normalized('openclaw', 'errorOccurred', payload, receiptTime);
     return normalized('openclaw', canonicalEvent(nativeEvent, payload), payload, receiptTime);
@@ -75,11 +106,41 @@ import {definePluginEntry} from 'openclaw/plugin-sdk/plugin-entry';
 
 const socketPath = ${JSON.stringify(socketPath)};
 const hooks = ['session_start', 'session_end', 'message_received', 'before_tool_call', 'after_tool_call',
-  'subagent_spawned', 'subagent_ended', 'agent_end', 'gateway_stop'];
+  'subagent_spawned', 'subagent_ended', 'agent_end', 'gateway_stop', 'message_sending'];
+
+function textOf(value) {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(part => typeof part === 'string'
+    ? part : part && typeof part.text === 'string' ? part.text : '').join(' ');
+  return value && typeof value.text === 'string' ? value.text : '';
+}
+
+function bubbleFor(nativeEvent, event) {
+  if (nativeEvent === 'message_received') {
+    const text = textOf(event?.content);
+    return text ? {role: 'user', text} : undefined;
+  }
+  if (nativeEvent === 'message_sending') {
+    const text = textOf(event?.content);
+    return text ? {role: 'assistant', text} : undefined;
+  }
+  if (nativeEvent === 'agent_end' && Array.isArray(event?.messages)) {
+    for (let i = event.messages.length - 1; i >= 0; i--) {
+      const message = event.messages[i];
+      if (message && message.role === 'assistant') {
+        const text = textOf(message.content);
+        if (text) return {role: 'assistant', text};
+      }
+    }
+  }
+  return undefined;
+}
 
 function forward(nativeEvent, event, ctx) {
   if (ctx?.trigger === 'heartbeat' || ctx?.trigger === 'cron') return;
   const payload = {...(event ?? {}), ...(ctx ?? {})};
+  const bubble = bubbleFor(nativeEvent, event);
+  if (bubble && typeof bubble.text === 'string') payload.bubble = bubble;
   const body = JSON.stringify({type: 'hook', agent: 'openclaw', nativeEvent, payload}) + '\\n';
   const socket = createConnection(socketPath);
   const timer = setTimeout(() => socket.destroy(), 250);

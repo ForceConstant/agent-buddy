@@ -7,6 +7,7 @@ import {
   parseWifiNetworkLine,
   uniqueWifiNetworks,
   type CharacterState,
+  type DeviceBubble,
   type DeviceNetwork,
   type InstallProgress,
   type WifiNetwork,
@@ -19,6 +20,7 @@ import {
   type AgentBadgeIconDefinition,
 } from './agent-badges.js';
 import {shouldSendUsage, usagePacket} from './usage-tracker.js';
+import {bubblePacket, bubbleProtocol, nightPacket, nightProtocol} from './actuator.js';
 import {parseBoardLine} from './firmware-release.js';
 import {
   parseWifiProvisioningResponse,
@@ -32,7 +34,7 @@ import {
 
 const networkRefreshMs = 5000;
 // The newest firmware protocol this daemon knows; see kDeviceProtocol in DeviceCommands.h.
-const maxProtocol = 13;
+const maxProtocol = 14;
 // Requests in a row without an answer before the port counts as dead. A device that restarts
 // can leave the old port open but silent; closing it lets discovery or Wi-Fi take over.
 const deadLinkTimeouts = 3;
@@ -83,6 +85,8 @@ export class UsbTransport {
   #activeSignature = '';
   // What the device shows now; null until it is sent after a connect or restart.
   #usageSignature: string | null = null;
+  #bubbleSignature: string | null = null;
+  #nightSignature: string | null = null;
   #enabled = true;
   #character: string | null = null;
   #adaptivePatchRam = false;
@@ -305,6 +309,32 @@ export class UsbTransport {
     if (!shouldSendUsage(this.#protocol) || signature === this.#usageSignature) return;
     this.#commands = this.#commands
       .then(() => this.#sendUsage(signature))
+      .catch(error => console.error(`[usb] ${this.#message(error)}`));
+  }
+
+  setBubble(bubble: DeviceBubble | null): void {
+    const signature = bubble ? `${bubble.role}:${bubble.text}` : '';
+    if (!this.connected || this.#protocol < bubbleProtocol || signature === this.#bubbleSignature) return;
+    this.#commands = this.#commands
+      .then(async () => {
+        if (!this.connected || this.#protocol < bubbleProtocol || signature === this.#bubbleSignature) return;
+        await this.#request(bubblePacket(bubble), line => line === `BUBBLE accepted=${bubble ? 1 : 0}`);
+        this.#bubbleSignature = signature;
+        console.log(`[bubble] ${bubble ? bubble.role : 'clear'} via usb`);
+      })
+      .catch(error => console.error(`[usb] ${this.#message(error)}`));
+  }
+
+  setNight(night: boolean): void {
+    const signature = night ? '1' : '0';
+    if (!this.connected || this.#protocol < nightProtocol || signature === this.#nightSignature) return;
+    this.#commands = this.#commands
+      .then(async () => {
+        if (!this.connected || this.#protocol < nightProtocol || signature === this.#nightSignature) return;
+        await this.#request(nightPacket(night), line => line === `NIGHT enabled=${signature}`);
+        this.#nightSignature = signature;
+        console.log(`[night] ${night ? 'on' : 'off'} via usb`);
+      })
       .catch(error => console.error(`[usb] ${this.#message(error)}`));
   }
 
@@ -572,6 +602,8 @@ export class UsbTransport {
       this.#iconSignature = '';
       this.#activeSignature = '';
       this.#usageSignature = null;
+      this.#bubbleSignature = null;
+      this.#nightSignature = null;
       this.#answered = true;
       console.log(`[usb] ${info}`);
       console.log(`[usb] connected ${path}`);
@@ -900,6 +932,8 @@ export class UsbTransport {
     this.#iconSignature = '';
     this.#activeSignature = '';
     this.#usageSignature = null;
+    this.#bubbleSignature = null;
+    this.#nightSignature = null;
     console.log(`[usb] device restarted character=${this.#character ?? 'unknown'}`);
     this.#changed();
     this.#refreshInfo();

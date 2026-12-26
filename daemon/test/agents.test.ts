@@ -12,7 +12,7 @@ import {codexQuote, versionOf} from '../src/agents/commands.js';
 import {copilotAdapter, copilotAppSpec, copilotVersions} from '../src/agents/copilot.js';
 import {grokAdapter, runsClaudeHooks} from '../src/agents/grok.js';
 import {hermesAdapter} from '../src/agents/hermes.js';
-import {openclawAdapter} from '../src/agents/openclaw.js';
+import {openclawAdapter, openclawBubble} from '../src/agents/openclaw.js';
 import {adapters, agentStatuses, defaultAgentContext, installDetectedAgents, setAgentHookRemoved,
         shouldIgnoreGrokClaudeHook} from '../src/agents/index.js';
 import {loadAgentsConfig} from '../src/agents/config.js';
@@ -311,6 +311,30 @@ test('normalizers map attention, work, completion, and idle events per agent', (
     .map(hook => [hook.event, hook.payload.waitingOn]), [['notification', ['ask_user']]]);
   assert.deepEqual(copilotAdapter.normalize('postToolUse', {sessionId: 's', toolName: 'ask_user', timestamp: 200}, 100)
     .map(hook => hook.event), ['postToolUse']);
+});
+
+test('OpenClaw events only come from the main agent\'s sessions', () => {
+  const main = {sessionId: 's', agentId: 'librarian', sessionKey: 'agent:librarian:dashboard:1'};
+  const bubble = {role: 'assistant', text: 'hello  there'};
+  assert.deepEqual(openclawBubble({...main, bubble}), {role: 'assistant', text: 'hello there'});
+  assert.deepEqual(openclawBubble({...main, agentId: 'jim-ceo', bubble}), null);
+  assert.deepEqual(openclawBubble({...main, sessionKey: 'agent:librarian:subagent:x', bubble}), null);
+  assert.deepEqual(openclawBubble({...main, bubble: {role: 'user', text: '   '}}), null);
+  assert.deepEqual(openclawBubble({...main, bubble: {role: 'user', text: 'x'.repeat(250)}})?.text.length, 200);
+  assert.deepEqual(openclawAdapter.normalize('before_tool_call', main, 100).map(hook => hook.event),
+    ['preToolUse']);
+  assert.deepEqual(openclawAdapter.normalize('agent_end', {...main, success: true}, 100)
+    .map(hook => hook.event), ['agentStop']);
+  // Other agents (jim-ceo, bazzite) don't drive the display.
+  assert.deepEqual(openclawAdapter.normalize('before_tool_call', {...main, agentId: 'jim-ceo'}, 100), []);
+  assert.deepEqual(openclawAdapter.normalize('agent_end', {...main, agentId: 'bazzite', success: true}, 100), []);
+  // Internal namespaces stay out even when the agent matches.
+  assert.deepEqual(openclawAdapter.normalize('before_tool_call',
+    {...main, sessionKey: 'agent:librarian:subagent:child'}, 100), []);
+  assert.deepEqual(openclawAdapter.normalize('agent_end',
+    {...main, sessionKey: 'cron:job-1', success: true}, 100), []);
+  assert.deepEqual(openclawAdapter.normalize('agent_end',
+    {...main, sessionKey: 'agent:librarian:acp:1', success: true}, 100), []);
 });
 
 test('a Copilot question shows Needs attention over other working sessions until answered', () => {

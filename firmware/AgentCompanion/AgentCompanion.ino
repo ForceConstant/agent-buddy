@@ -87,6 +87,12 @@ uint32_t worstPresentationGap = 0;
 unsigned patchBuffersInternal = 0;
 size_t startupFreeInternal = 0;
 bool captureInterrupted = false;
+// OpenClaw avatar fork: bubble text shown while Working, and the night screen-off override.
+char bubbleRole = 0;
+char bubbleText[201] = {};
+uint32_t bubbleRevision = 1;
+bool nightMode = false;
+uint32_t nightPeekUntil = 0;
 SettingsMenu settings(kBrightness, kDefaultSoundVolume, kCompactUi);
 NetworkManager network;
 OrientationSensor orientationSensor;
@@ -770,6 +776,51 @@ void clearCharacterMargins() {
                    kDisplaySize - kCharacterFrameX - kCharacterFrameWidth, kDisplaySize, 0);
 }
 
+// OpenClaw avatar fork: the bubble screen shown while the character is Working, and the nightly
+// screen-off override (the daemon sends `#1`/`#0`; a tap peeks for a few seconds).
+bool bubbleScreenActive = false;
+uint32_t bubbleScreenRevision = UINT32_MAX;
+bool nightBlanked = false;
+constexpr uint32_t kNightPeekMs = 10000;
+
+void drawBubbleScreen() {
+  using namespace ui_color;
+  display.fillScreen(kBackground);
+  display.fillRoundRect(20, 86, kDisplaySize - 40, 330, 16, kPanel);
+  display.drawRoundRect(20, 86, kDisplaySize - 40, 330, 16, kPanelBorder);
+  drawText(bubbleRole == 'a' ? "OPENCLAW" : "YOU", 40, 104, uiText(2),
+           bubbleRole == 'a' ? kAccent : kSuccess);
+  constexpr uint8_t size = 2;
+  constexpr int advance = 6 * size, lineHeight = 22;
+  const int maxChars = (kDisplaySize - 80) / advance;
+  const size_t length = std::strlen(bubbleText);
+  size_t position = 0;
+  int lineNumber = 0, y = 142;
+  while (position < length && lineNumber < 12) {
+    while (position < length && bubbleText[position] == ' ') ++position;
+    if (position >= length) break;
+    size_t end = position, lastSpace = 0;
+    int count = 0;
+    while (end < length && count < maxChars) {
+      if (bubbleText[end] == ' ') lastSpace = end;
+      ++end;
+      ++count;
+    }
+    if (end < length && bubbleText[end] != ' ' && lastSpace > position) end = lastSpace;
+    char line[48];
+    size_t n = end - position;
+    if (n >= sizeof(line)) n = sizeof(line) - 1;
+    std::memcpy(line, bubbleText + position, n);
+    line[n] = '\0';
+    drawText(line, 40, y, size, kText);
+    y += lineHeight;
+    position = end;
+    ++lineNumber;
+  }
+  if (position < length) drawText("...", 40, y, size, kMuted);
+  flushDisplay();
+}
+
 // An open menu suppresses the frame transfer, so the panel holds whatever the
 // menu last drew. It closes after kSettingsIdleTimeoutMs without input, so a menu
 // left open, or one that cannot be closed because touch stopped responding, can
@@ -1093,6 +1144,50 @@ bool queueNetworkMode(const char* state) {
   return true;
 }
 
+// OpenClaw avatar fork: the latest chat line (shown during Working) and the nightly screen-off
+// override. The daemon sends these as base64 on USB (`?`/`#` packets) and over Wi-Fi (`/bubble`,
+// `/night`).
+bool applyBubblePayload(const char* encoded, char* response, size_t responseSize) {
+  if (!encoded || !encoded[0]) {
+    bubbleRole = 0;
+    bubbleText[0] = '\0';
+    ++bubbleRevision;
+    snprintf(response, responseSize, "BUBBLE accepted=0");
+    return true;
+  }
+  unsigned char decoded[224] = {};
+  size_t decodedLength = 0;
+  if (mbedtls_base64_decode(decoded, sizeof(decoded) - 1, &decodedLength,
+                            reinterpret_cast<const unsigned char*>(encoded),
+                            std::strlen(encoded)) != 0
+      || decodedLength < 2 || decoded[1] != '|'
+      || (decoded[0] != 'u' && decoded[0] != 'a')) {
+    snprintf(response, responseSize, "COMMAND_ERROR invalid bubble packet");
+    return false;
+  }
+  bubbleRole = static_cast<char>(decoded[0]);
+  size_t length = 0;
+  for (size_t i = 2; i < decodedLength && length < sizeof(bubbleText) - 1; ++i) {
+    const unsigned char value = decoded[i];
+    bubbleText[length++] = (value >= 32 && value < 127) ? static_cast<char>(value) : ' ';
+  }
+  bubbleText[length] = '\0';
+  ++bubbleRevision;
+  snprintf(response, responseSize, "BUBBLE accepted=1");
+  return true;
+}
+
+bool applyNightPayload(const char* payload, char* response, size_t responseSize) {
+  if (std::strcmp(payload, "0") == 0 || std::strcmp(payload, "1") == 0) {
+    nightMode = payload[0] == '1';
+    nightPeekUntil = 0;
+    snprintf(response, responseSize, "NIGHT enabled=%u", nightMode ? 1u : 0u);
+    return true;
+  }
+  snprintf(response, responseSize, "COMMAND_ERROR invalid night packet");
+  return false;
+}
+
 bool handleBadgePacket(const char* packet, char* response, size_t responseSize) {
   if (!packet || !response || responseSize == 0) return false;
   response[0] = '\0';
@@ -1117,6 +1212,8 @@ bool handleBadgePacket(const char* packet, char* response, size_t responseSize) 
     snprintf(response, responseSize, "USAGE accepted=%u", static_cast<unsigned>(agentBadges.usage().count));
     return true;
   }
+  if (packet[0] == '?') return applyBubblePayload(packet + 1, response, responseSize);
+  if (packet[0] == '#') return applyNightPayload(packet + 1, response, responseSize);
   snprintf(response, responseSize, "COMMAND_ERROR invalid badge packet");
   return false;
 }
@@ -1250,6 +1347,18 @@ void processCommand(DeviceCommand command, const DeviceCommands& parser, const F
     case DeviceCommand::ScanWifi:
       if (!network.startScan(reportWifiScanLine)) logMessage("WIFI_SCAN_ERROR scan unavailable\n");
       break;
+    case DeviceCommand::SetBubble: {
+      char response[96];
+      applyBubblePayload(parser.payload(), response, sizeof(response));
+      logMessage("%s\n", response);
+      break;
+    }
+    case DeviceCommand::SetNight: {
+      char response[96];
+      applyNightPayload(parser.payload(), response, sizeof(response));
+      logMessage("%s\n", response);
+      break;
+    }
     case DeviceCommand::DefineAgentIcon:
     case DeviceCommand::SetAgentBadges:
     case DeviceCommand::SetUsage: {
@@ -1574,20 +1683,55 @@ void loop() {
   }
   previousPresentation = start;
   uint32_t transferUs = 0;
-  if (!settings.isOpen() && !prompt) {
-    if (!display.flushFrame(
-            frame->pixels, kCharacterFrameX, 0, kCharacterFrameWidth, kCharacterFrameHeight))
-      fatal(display.error());
-  } else if (orientationChanged) {
-    flushDisplay();
+  const uint32_t nowMs = millis();
+  const bool nightPeeking = nightPeekUntil && !elapsed(nowMs, nightPeekUntil);
+  const bool nightBlank = nightMode && !nightPeeking;
+  const bool bubble = !nightBlank && !settings.isOpen() && !prompt
+      && frame->state.mode == CharacterMode::Working && bubbleRole && bubbleText[0];
+  if (nightBlank) {
+    if (!nightBlanked) {
+      bubbleScreenActive = false;
+      display.fillScreen(0);
+      flushDisplay();
+      display.setBrightness(0);
+      nightBlanked = true;
+    }
+  } else {
+    if (nightBlanked) {
+      nightBlanked = false;
+      display.setBrightness(settings.brightness());
+      networkRevision = UINT32_MAX;
+    }
+    if (!settings.isOpen() && !prompt) {
+      if (bubble) {
+        if (!bubbleScreenActive || bubbleScreenRevision != bubbleRevision || orientationChanged) {
+          drawBubbleScreen();
+          bubbleScreenActive = true;
+          bubbleScreenRevision = bubbleRevision;
+        }
+      } else {
+        bubbleScreenActive = false;
+        if (!display.flushFrame(
+                frame->pixels, kCharacterFrameX, 0, kCharacterFrameWidth, kCharacterFrameHeight))
+          fatal(display.error());
+      }
+    } else if (orientationChanged) {
+      bubbleScreenActive = false;
+      flushDisplay();
+    } else if (settings.isOpen()) {
+      bubbleScreenActive = false;
+    }
   }
   transferUs = esp_timer_get_time() - start;
-  if (fadeFrame <= 40) {
+  if (!nightBlanked && fadeFrame <= 40) {
     display.setBrightness(static_cast<uint8_t>(settings.brightness() * smoother(fadeFrame / 40.0f)));
     ++fadeFrame;
   }
   TouchGesture gesture;
-  if (pollTouchGesture(gesture) && !prompt) handleTouchGesture(gesture, *frame);
+  if (pollTouchGesture(gesture) && !prompt) {
+    if (nightBlank) nightPeekUntil = deadlineAfter(nowMs, kNightPeekMs);
+    else handleTouchGesture(gesture, *frame);
+  }
   if (touchInputError()) fatal(touchInputError());
   pollBootButton();
   closeIdleSettings();

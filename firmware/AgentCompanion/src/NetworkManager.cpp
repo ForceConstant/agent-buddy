@@ -145,6 +145,8 @@ void NetworkManager::configureRoutes() {
   server.on("/icon", HTTP_POST, [this] { handleBadge("Invalid icon"); });
   server.on("/agents", HTTP_POST, [this] { handleBadge("Invalid agents"); });
   server.on("/usage", HTTP_POST, [this] { handleBadge("Invalid usage"); });
+  server.on("/bubble", HTTP_POST, [this] { handleBadge("Invalid bubble"); });
+  server.on("/night", HTTP_POST, [this] { handleBadge("Invalid night"); });
   server.on("/orientation", HTTP_POST, [this] { handleOrientation(); });
   server.on("/appearance", HTTP_POST, [this] { handleAppearance(); });
   server.on("/character", HTTP_POST, [this] { handleCharacterResponse(); },

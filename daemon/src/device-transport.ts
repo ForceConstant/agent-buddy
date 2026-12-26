@@ -1,4 +1,4 @@
-import type {CharacterState, DeviceNetwork, InstallProgress, WifiNetwork} from './protocol.js';
+import type {CharacterState, DeviceBubble, DeviceNetwork, InstallProgress, WifiNetwork} from './protocol.js';
 import {UsbTransport, type UsbDeviceChoice, type UsbDeviceSummary, type UsbPort} from './usb-transport.js';
 import {WifiTransport} from './wifi-transport.js';
 import type {WifiConfig} from './wifi-config.js';
@@ -22,6 +22,8 @@ export class DeviceTransport {
   #badgeIcons: readonly AgentBadgeIconDefinition[] = [];
   #activeBadges: readonly AgentBadgeActive[] = [];
   #usage: readonly string[] = [];
+  #bubble: DeviceBubble | null = null;
+  #night = false;
   #desiredAppearance: DeviceCharacterAppearance | null = null;
   #sendingAppearance = false;
   #installing = false;
@@ -220,6 +222,18 @@ export class DeviceTransport {
     this.#route();
   }
 
+  // The chat line shown in a bubble while the character is working; null clears it.
+  setBubble(bubble: DeviceBubble | null): void {
+    this.#bubble = bubble;
+    this.#route();
+  }
+
+  // The 20:00–07:00 override: screen off during the night window.
+  setNight(night: boolean): void {
+    this.#night = night;
+    this.#route();
+  }
+
   async reloadWifi(): Promise<void> {
     await this.#wifi.reload();
     this.#route();
@@ -330,11 +344,15 @@ export class DeviceTransport {
       this.#usb.setState(this.#desired);
       this.#usb.setAgentBadges(this.#badgeIcons, this.#activeBadges);
       this.#usb.setUsage(this.#usage);
+      this.#usb.setBubble(this.#bubble);
+      this.#usb.setNight(this.#night);
     } else {
       this.#wifi.setEnabled(true);
       this.#wifi.setState(this.#desired);
       this.#wifi.setAgentBadges(this.#badgeIcons, this.#activeBadges);
       this.#wifi.setUsage(this.#usage);
+      this.#wifi.setBubble(this.#bubble);
+      this.#wifi.setNight(this.#night);
     }
     this.#syncAppearance();
     if (this.connected && this.character === 'none') this.#missing();

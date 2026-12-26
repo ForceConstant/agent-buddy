@@ -69,7 +69,7 @@ export const openclawAdapter: AgentAdapter = {
     const run = ctx.runCommand;
     if (!run) return;
     try {
-      await run('openclaw', ['plugins', 'install', '--link', directory, '--force'], {timeoutMs: 10_000});
+      await run('openclaw', ['plugins', 'install', '--link', directory, '--force', '--accept-capabilities'], {timeoutMs: 10_000});
       await run('openclaw', ['plugins', 'enable', 'agent-companion'], {timeoutMs: 10_000});
       await run('openclaw', ['config', 'set', 'plugins.entries.agent-companion.hooks.allowConversationAccess', 'true'],
                 {timeoutMs: 10_000});
@@ -100,7 +100,7 @@ export function pluginDirectory(ctx: Pick<AgentContext, 'dataDir'>): string {
   return join(ctx.dataDir, 'integrations', 'openclaw-plugin');
 }
 
-function pluginSource(socketPath: string): string {
+export function pluginSource(socketPath: string): string {
   return `import {createConnection} from 'node:net';
 import {definePluginEntry} from 'openclaw/plugin-sdk/plugin-entry';
 
